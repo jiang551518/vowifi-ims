@@ -38,6 +38,18 @@ object WfcSync {
     /** Slot whose IMS this app took over, as last applied (-1 = none). */
     private var ownedSlot = -2
 
+    /** Card whose WLAN calling switch is to be put back after an eSIM profile switch, and how. */
+    @Volatile private var restorePending: Pair<Int, Boolean>? = null
+
+    /**
+     * After an eSIM profile switch: puts [sub]'s system WLAN calling switch back
+     * the way it was when that card was last active (applied once, when the card
+     * shows up; only if it differs).
+     */
+    fun restoreSwitch(sub: Int, on: Boolean) {
+        restorePending = sub to on
+    }
+
     /** The chosen SIM's system switch as last read (null = not read yet), for the WebUI. */
     @Volatile var lastSwitch: Boolean? = null
         private set
@@ -156,7 +168,20 @@ object WfcSync {
         // The chosen SIM is missing from the list while an eSIM profile switch or a
         // SIM reload is in progress: wait for the next change instead of acting on it.
         if (!s.paused && sub > 0 && Core.sims.value.none { it.subId == sub }) return
-        val switchOn = sub > 0 && Core.engine.wifiCallingSetting(sub.toLong())
+        var switchOn = sub > 0 && Core.engine.wifiCallingSetting(sub.toLong())
+        val active = sub > 0 && Core.sims.value.any { it.subId == sub }
+        restorePending?.takeIf { it.first == sub && active && !s.paused }?.let { (_, on) ->
+            restorePending = null
+            if (on != switchOn) {
+                runCatching { Core.engine.setWifiCallingSetting(sub.toLong(), on) }
+                    .onSuccess {
+                        switchOn = on
+                        Core.appendLog("INFO", "按此卡上次的状态${if (on) "打开" else "关闭"}了系统 WLAN 通话开关")
+                    }
+                    .onFailure { Core.appendLog("WARN", "恢复此卡的 WLAN 通话开关失败：${it.message}") }
+            }
+        }
+        if (active) Core.settings.recordCardSwitch(sub, switchOn)
         lastSwitch = switchOn
         val want = !s.paused && sub > 0 && slot >= 0 && switchOn
         val owned = (0..1).filter { takenOver(it) }.toMutableList()

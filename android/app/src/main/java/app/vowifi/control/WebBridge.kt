@@ -78,7 +78,7 @@ object WebBridge {
             .put("dnsMode", s.dnsMode).put("dohServers", s.dohServers).put("staticEpdgIp", s.staticEpdgIp)
             .put("epdg", s.epdg).put("imsDomain", s.imsDomain).put("pcscf", s.pcscf)
             .put("countryCode", s.countryCode).put("smsc", s.smsc).put("dialScheme", s.dialScheme)
-            .put("secAgree", s.secAgree).put("sipTransport", s.sipTransport))
+            .put("secAgree", s.secAgree).put("sipTransport", s.sipTransport).put("innerAddr", s.innerAddr))
         val tmp = File(statusFile.parentFile, "status.json.tmp")
         tmp.writeText(o.toString())
         tmp.renameTo(statusFile)
@@ -117,9 +117,8 @@ object WebBridge {
      */
     fun selectSim(subId: Int) {
         val sim = Core.sims.value.firstOrNull { it.subId == subId } ?: return
-        val changed = sim.subId != Core.settings.subId
-        Core.settings.subId = sim.subId
-        Core.settings.simSlot = sim.slot
+        // Saves the old card's settings and loads this card's. Its own system switch decides.
+        val changed = Core.switchSub(sim.subId, sim.slot, sameSlot = false)
         if (changed && Core.status.value.phase != "idle") VoWiFiService.start(Core.app)
         WfcSync.request("sim", 300)
         touch()
@@ -234,7 +233,9 @@ object WebBridge {
         str("secAgree") { s.secAgree = it }
         str("sipTransport") { s.sipTransport = it }
         if (o.has("preferIpv6")) s.preferIpv6 = o.optBoolean("preferIpv6")
-        Core.appendLog("INFO", "已保存设置")
+        str("innerAddr") { if (it in setOf("", "both", "ipv6", "ipv4")) s.innerAddr = it }
+        s.saveCardProfile(s.subId)
+        Core.appendLog("INFO", "已保存设置（只对当前这张卡生效）")
         if (Core.status.value.phase != "idle") VoWiFiService.start(Core.app)
         touch()
     }

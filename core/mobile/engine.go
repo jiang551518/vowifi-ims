@@ -68,6 +68,9 @@ type Config struct {
 	PANI        string             `json:"pani"`
 	APN         string             `json:"apn"`
 	InstanceID  string             `json:"instanceId"` // UUID for +sip.instance; empty = IMEI-based
+	// InnerAddr: "" / "auto" = carrier default, falling back to the other
+	// families on INTERNAL_ADDRESS_FAILURE; "both", "ipv6", "ipv4" = only that.
+	InnerAddr string `json:"innerAddr"`
 }
 
 // Status is reported with every phase change.
@@ -113,6 +116,9 @@ type Engine struct {
 	// A replaced supervisor must not touch the state of its successor.
 	gen  int
 	done chan struct{}
+	// innerLearned: inner address family that worked after a fallback, per
+	// carrier profile + PLMN, so later connections ask for it first.
+	innerLearned map[string]string
 }
 
 // NewEngine creates an engine. classpath is the APK path (for RootHelper).
@@ -473,9 +479,10 @@ func (e *Engine) session(ctx context.Context, cfg Config, kick chan struct{}, on
 	if err != nil {
 		return fmt.Errorf("resolve ePDG %s: %w", host, err)
 	}
+	families, learnKey := e.innerFamilies(prof, cfg, sub.MCC+sub.MNC)
 	var sess *ike.Session
 	var lastErr error
-	for _, ip := range ips[:min(len(ips), 3)] {
+	for _, ip := range ips[:min(len(ips), 4)] {
 		e.setStatus(func(s *Status) { s.Step = "ike" })
 		e.phase("connecting", "IKEv2 to "+ip.String())
 		tr, err := nc.Dial(ctx, ip)
@@ -483,26 +490,56 @@ func (e *Engine) session(ctx context.Context, cfg Config, kick chan struct{}, on
 			lastErr = err
 			continue
 		}
-		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		sess, err = ike.Connect(cctx, tr, ike.Config{
-			Identity: nai, APN: prof.APN, AKA: aka,
-			Proposals: prof.Proposals, IMEI: id.IMEI, DeviceIdentity: prof.DeviceID,
-			Progress: func(step string) {
-				next := map[string]string{"ike": "auth", "auth": "tunnel"}[step]
-				msg := map[string]string{"ike": "EAP-AKA authentication", "auth": "creating IPsec tunnel"}[step]
-				e.setStatus(func(s *Status) { s.Step, s.Message = next, msg })
-			},
-		})
-		cancel()
+		for i, fam := range families {
+			if i > 0 {
+				// A new attempt needs a new transport (the old one carried a failed IKE SA).
+				slog.Warn("ike: ePDG refused the inner address request, retrying", "was", families[i-1], "now", fam)
+				e.phase("connecting", "IKEv2 to "+ip.String()+" ("+fam+")")
+				if tr, err = nc.Dial(ctx, ip); err != nil {
+					break
+				}
+			}
+			cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			sess, err = ike.Connect(cctx, tr, ike.Config{
+				Identity: nai, APN: prof.APN, AKA: aka,
+				Proposals: prof.Proposals, IMEI: id.IMEI, DeviceIdentity: prof.DeviceID,
+				NoIPv4: fam == "ipv6", NoIPv6: fam == "ipv4",
+				Progress: func(step string) {
+					next := map[string]string{"ike": "auth", "auth": "tunnel"}[step]
+					msg := map[string]string{"ike": "EAP-AKA authentication", "auth": "creating IPsec tunnel"}[step]
+					e.setStatus(func(s *Status) { s.Step, s.Message = next, msg })
+				},
+			})
+			cancel()
+			var ne *ike.NotifyError
+			if err == nil {
+				if i > 0 {
+					e.mu.Lock()
+					if e.innerLearned == nil {
+						e.innerLearned = map[string]string{}
+					}
+					e.innerLearned[learnKey] = fam
+					e.mu.Unlock()
+					slog.Info("ike: inner address request accepted, using it from now on", "family", fam)
+				}
+				break
+			}
+			if !errors.As(err, &ne) || ne.Type != ike.NotifyInternalAddressFailure {
+				break
+			}
+		}
 		if err == nil {
 			e.setStatus(func(s *Status) { s.EPDGIP = ip.String() })
 			break
 		}
 		lastErr = err
 		var ne *ike.NotifyError
-		if errors.As(err, &ne) || errors.Is(err, ike.ErrEAPFailure) {
-			return err // authoritative rejection: do not try other addresses
+		if errors.Is(err, ike.ErrEAPFailure) || (errors.As(err, &ne) && subscriberRejection(ne.Type)) {
+			return err // about the subscription: other addresses answer the same
 		}
+		// Anything else may be this ePDG node only (overloaded, in maintenance,
+		// or a private error such as 8195 from one of EE's nodes): try the next.
+		slog.Warn("ike: ePDG refused, trying the next address", "epdg", ip.String(), "err", err)
 	}
 	if sess == nil {
 		return lastErr
@@ -612,6 +649,43 @@ func (e *Engine) session(ctx context.Context, cfg Config, kick chan struct{}, on
 	case <-ua.Done():
 		return errors.New("IMS registration lost")
 	}
+}
+
+// subscriberRejection: notify errors that concern the subscription (or the
+// device) rather than one ePDG node, so every node gives the same answer.
+func subscriberRejection(t uint16) bool {
+	switch t {
+	case ike.NotifyAuthenticationFailed, 9000, 9001, 9002, 9003, 9006, 11001, 11005, 11011:
+		return true
+	}
+	return false
+}
+
+// innerFamilies lists the inner address families to try, in order: only the
+// one chosen in the settings, or the carrier default (or what worked last
+// time) followed by the others for the INTERNAL_ADDRESS_FAILURE fallback.
+func (e *Engine) innerFamilies(prof carrier.Profile, cfg Config, plmn string) ([]string, string) {
+	key := prof.ID + "/" + plmn
+	switch cfg.InnerAddr {
+	case "both", "ipv6", "ipv4":
+		return []string{cfg.InnerAddr}, key
+	}
+	first := prof.InnerAddr
+	if first == "" {
+		first = "both"
+	}
+	e.mu.Lock()
+	if l := e.innerLearned[key]; l != "" {
+		first = l
+	}
+	e.mu.Unlock()
+	out := []string{first}
+	for _, f := range []string{"both", "ipv6", "ipv4"} {
+		if f != first {
+			out = append(out, f)
+		}
+	}
+	return out, key
 }
 
 func applyOverrides(p *carrier.Profile, c Config) {

@@ -26,6 +26,8 @@
 - **EAP-AKA' 的永久身份格式** → 按 TS 23.003 用 `6` 前缀。
 - **ePDG 标准域名解析不到（Globe）** → 实际 ePDG 是 `weconnect.globe.com.ph`。→ 加到运营商配置库。
 - **ePDG 两次要求身份后直接 EAP-Failure（香港联通测试卡）** → 系统运营商配置也是 `carrier_wfc_ims_available_bool=false`，判断为该卡或套餐没开通 VoWiFi。
+- **EAP 通过后回 INTERNAL_ADDRESS_FAILURE（O2 UK / giffgaff，issue #2）** → 内层地址固定同时申请 IPv4 和 IPv6，O2 只给 IPv6，收到双栈申请直接拒绝；原生 IWLAN 按 APN 的协议类型只申请 IPv6。→ 运营商配置加 `innerAddr`（O2 为 ipv6），遇到这个错误依次改试仅 IPv6、仅 IPv4 并记住；设置页可手动固定。traffic selector 也只带申请的地址族。
+- **CTExcel 开启后 1 秒内失败，`peer reported notify 8195`** → DNS 返回的第一个 EE ePDG 节点（31.94.76.9）在 IKE_SA_INIT 就回私有错误 8195，其余节点正常；旧代码把 ePDG 回的任何错误都当最终拒绝，不试别的地址。→ 只有和卡有关的拒绝（认证失败、9000–9003、9006、11001/11005/11011）立即停止，其他错误换下一个地址（最多 4 个）。排查：`vwcli connect <subId> -dns static -ip <地址>` 逐个试。
 
 ## 3. IMS / SIP
 

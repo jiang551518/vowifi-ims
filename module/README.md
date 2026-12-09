@@ -80,7 +80,7 @@ IKE_AUTH 里用 SIM 卡做 EAP-AKA（RFC 4187）或 EAP-AKA'（RFC 5448）：
 密钥从不离开 SIM 卡，算法在卡里完成。
 
 ### ④ 隧道
-鉴权通过后，ePDG 分配内层地址（通常只有 IPv6）和 P-CSCF 地址。ESP 数据面完全在用户态实现：加解密以后的 IP 包交给 **gVisor 用户态网络栈**。整条链路不需要 TUN 设备，不改系统路由，也不影响手机其他网络。
+鉴权通过后，ePDG 分配内层地址（通常只有 IPv6）和 P-CSCF 地址。默认同时申请 IPv4 和 IPv6；部分运营商（如 O2 UK / giffgaff）只给 IPv6，收到双栈申请会直接回 `INTERNAL_ADDRESS_FAILURE`。所以运营商配置可以指定只申请某一种（O2 默认只申请 IPv6）；遇到这个错误时，模块会依次改试「仅 IPv6」「仅 IPv4」，并记住成功的那种。设置页的「内层地址类型」可以手动固定。ESP 数据面完全在用户态实现：加解密以后的 IP 包交给 **gVisor 用户态网络栈**。整条链路不需要 TUN 设备，不改系统路由，也不影响手机其他网络。
 
 ### ⑤ IMS 注册
 在隧道内向 P-CSCF 发 SIP REGISTER（3GPP TS 24.229）：
@@ -189,6 +189,7 @@ App 没有界面，整个管理界面就是 `webroot/index.html`，运行在 Ker
   ```
   控制 App，可用命令有 start / stop（拨系统 WLAN 通话开关）/ restart / sim / net / cell / radio / save / restore 等。接收器要求发送方持有 `MODIFY_PHONE_STATE`，只有 root、shell 和系统能调用，普通应用不能。
 - **卡槽状态**：只读显示每个卡槽当前由本模块还是手机自带服务提供 IMS。
+- **每张卡分别保存设置**：出口网络（跟随系统 / WiFi / 移动数据）、代理、DNS、IMS 参数、内层地址类型和「同步开关高清通话」按 SIM 卡分别保存。切换 eSIM Profile 或在 WebUI 里选另一张卡时，先保存上一张卡的设置，再载入这张卡的；第一次用的卡沿用当前的出口和代理设置，运营商相关参数恢复默认。每张卡的系统「WLAN 通话」开关状态也会记录：同一卡槽切换 eSIM Profile 后，若新卡的开关和它上次使用时不一致，会改回上次的状态（例如 A 卡关着 WiFi 通话、B 卡开着，切来切去各自保持）。
 - **日志**：读取 `files/logs/app.log`，可按级别筛选。日志不记录 IMSI、ICCID 和手机号全文。
 
 ## 8. 恢复原生与卸载

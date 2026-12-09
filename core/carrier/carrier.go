@@ -33,8 +33,12 @@ type Profile struct {
 	NAIRealm  string   `json:"naiRealm,omitempty"`  // realm of the SWu NAI
 	PCSCF     []string `json:"pcscf,omitempty"`     // P-CSCF addresses when the ePDG gives none
 	PANI      string   `json:"pani,omitempty"`      // P-Access-Network-Info
-	Verified  bool     `json:"verified"`
-	Notes     string   `json:"notes,omitempty"`
+	// InnerAddr is the inner address family to request from the ePDG:
+	// "" both (IPv4v6), "ipv6" or "ipv4". Some ePDGs reject a dual-stack
+	// request with INTERNAL_ADDRESS_FAILURE when the PDN is single-stack.
+	InnerAddr string `json:"innerAddr,omitempty"`
+	Verified  bool   `json:"verified"`
+	Notes     string `json:"notes,omitempty"`
 }
 
 var profiles = []Profile{
@@ -51,7 +55,8 @@ var profiles = []Profile{
 	{ID: "3uk", Name: "Three UK", PLMNs: []string{"23420", "23494"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true,
 		Verified: true, Notes: "verified 2026-11-19: IPv6 P-CSCF, sec-agree hmac-sha-1-96/null, expires 7200"},
 	{ID: "vodafone-uk", Name: "Vodafone UK", PLMNs: []string{"23415", "23491"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true},
-	{ID: "o2-uk", Name: "O2 UK / giffgaff", PLMNs: []string{"23410", "23402", "23411"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true},
+	{ID: "o2-uk", Name: "O2 UK / giffgaff", PLMNs: []string{"23410", "23402", "23411"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true,
+		InnerAddr: "ipv6", Notes: "IPv6-only inner address (native IWLAN gets IPv6 only); a dual-stack request gets INTERNAL_ADDRESS_FAILURE (issue #2)"},
 	{ID: "cmhk", Name: "China Mobile Hong Kong / CMLink HK", PLMNs: []string{"45412", "45413"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true},
 	{ID: "csl", Name: "csl / 1O1O", PLMNs: []string{"45400", "45402", "45418", "45419", "45410"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true},
 	{ID: "3hk", Name: "3 Hong Kong", PLMNs: []string{"45403", "45404"}, DialScheme: "sip", UserEqPhone: true, SecAgree: true, DeviceID: true},

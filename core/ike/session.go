@@ -24,8 +24,8 @@ type Config struct {
 	Proposals      ProposalConfig
 	IMEI           string // optional, for DEVICE_IDENTITY
 	DeviceIdentity bool
-	NoIPv4         bool
-	NoIPv6         bool
+	NoIPv4         bool // request no IPv4 inner address / DNS / P-CSCF
+	NoIPv6         bool // request no IPv6 inner address / DNS / P-CSCF
 	Logger         *slog.Logger
 	Rand           io.Reader
 	Retransmit     time.Duration // initial retransmission timeout (default 1s)
@@ -97,6 +97,9 @@ type Session struct {
 }
 
 func (cfg *Config) defaults() {
+	if cfg.NoIPv4 && cfg.NoIPv6 {
+		cfg.NoIPv4, cfg.NoIPv6 = false, false // asking for nothing is never meant
+	}
 	if cfg.APN == "" {
 		cfg.APN = "ims"
 	}
@@ -331,8 +334,8 @@ func (s *Session) establish(ctx context.Context) error {
 		{Type: PayloadIDr, Body: idr},
 		{Type: PayloadCP, Body: s.cpRequest()},
 		{Type: PayloadSA, Body: encodeSA(buildProposals(ProtoESP, spiBytes, s.cfg.Proposals, 0))},
-		{Type: PayloadTSi, Body: encodeTS(allTrafficSelectors())},
-		{Type: PayloadTSr, Body: encodeTS(allTrafficSelectors())},
+		{Type: PayloadTSi, Body: encodeTS(s.trafficSelectors())},
+		{Type: PayloadTSr, Body: encodeTS(s.trafficSelectors())},
 	}
 	if s.cfg.DeviceIdentity && len(s.cfg.IMEI) >= 14 {
 		ps = append(ps, Notify{Type: NotifyDeviceIdentity, Data: deviceIdentity(s.cfg.IMEI)}.payload())
@@ -478,6 +481,18 @@ func deviceIdentity(imei string) []byte {
 	}
 	l := 1 + len(bcd)
 	return append([]byte{byte(l >> 8), byte(l), 1}, bcd...)
+}
+
+// trafficSelectors covers the address families requested in the CP payload.
+func (s *Session) trafficSelectors() []TrafficSelector {
+	var out []TrafficSelector
+	for _, ts := range allTrafficSelectors() {
+		if (ts.Type == 7 && s.cfg.NoIPv4) || (ts.Type == 8 && s.cfg.NoIPv6) {
+			continue
+		}
+		out = append(out, ts)
+	}
+	return out
 }
 
 func (s *Session) cpRequest() []byte {

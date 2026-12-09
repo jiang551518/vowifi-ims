@@ -306,7 +306,7 @@ object Core {
             // Telephony only tells the bound IMS service. The SIM's system switch is
             // what decides (WfcSync); an eSIM profile switch also disables the old
             // subscription's capabilities first, which must not stop anything.
-            if (enabled && slot == settings.simSlot && subId > 0) settings.subId = subId
+            if (enabled && slot == settings.simSlot && subId > 0) switchSub(subId, slot, sameSlot = true)
             WfcSync.request("capabilities", 1000)
         }
 
@@ -314,9 +314,11 @@ object Core {
             // The fastest sign of an eSIM profile switch: reconnect with the new
             // subscription right away instead of waiting for a retry or refresh.
             if (subId <= 0 || slot != settings.simSlot || subId == settings.subId || !settings.enabled) return
-            appendLog("INFO", "卡槽 ${slot + 1} 已切换到新号码（subId $subId），立即用新号码连接 WiFi 通话")
-            settings.subId = subId
-            VoWiFiService.start(app)
+            appendLog("INFO", "卡槽 ${slot + 1} 已切换到新号码（subId $subId）")
+            switchSub(subId, slot, sameSlot = true)
+            // Reconnect at once unless this card's WLAN calling was off last time.
+            if (settings.recordedCardSwitch(subId) != false) VoWiFiService.start(app)
+            WfcSync.request("card-switch", 1500)
         }
 
         override fun dial(subId: Int, number: String): String {
@@ -605,8 +607,7 @@ object Core {
                 }
                 _rootError.value = null
                 if (settings.subId == -1) _sims.value.firstOrNull { it.mcc != "460" }?.let {
-                    settings.subId = it.subId
-                    settings.simSlot = it.slot
+                    switchSub(it.subId, it.slot, sameSlot = false)
                 }
                 followSlot()
                 null
@@ -640,11 +641,42 @@ object Core {
             appendLog("WARN", "卡槽 ${slot + 1} 当前没有可用号码")
             return
         }
-        settings.subId = replacement.subId
-        settings.simSlot = slot
-        appendLog("INFO", "卡槽 ${slot + 1} 的号码已更换为 ${replacement.displayName.ifEmpty { replacement.carrierName }}，WiFi 通话改用新号码")
-        // Reconnect at once if WiFi calling is on; a starting service reads the new subId itself.
-        if (_status.value.phase != "idle" || settings.enabled) VoWiFiService.start(app)
+        appendLog("INFO", "卡槽 ${slot + 1} 的号码已更换为 ${replacement.displayName.ifEmpty { replacement.carrierName }}")
+        switchSub(replacement.subId, slot, sameSlot = true)
+        // Reconnect at once if WiFi calling is on (and was on for this card last
+        // time); a starting service reads the new subId itself. WfcSync then
+        // follows the card's own system switch either way.
+        if ((_status.value.phase != "idle" || settings.enabled) && settings.recordedCardSwitch(replacement.subId) != false) {
+            VoWiFiService.start(app)
+        }
+        WfcSync.request("card-switch", 1500)
+    }
+
+    private val switchLock = Any()
+
+    /**
+     * Makes [newSub] the SIM the module serves. The old card's settings (exit
+     * network, proxy, DNS, carrier overrides, options) are saved and the new
+     * card's loaded, so every card keeps its own. [sameSlot]: an eSIM profile
+     * switch in the chosen slot; the new card's WLAN calling switch is then put
+     * back the way it was when the card was last active.
+     */
+    fun switchSub(newSub: Int, slot: Int, sameSlot: Boolean): Boolean = synchronized(switchLock) {
+        val old = settings.subId
+        if (newSub <= 0 || newSub == old) {
+            if (newSub > 0 && slot >= 0) settings.simSlot = slot
+            return false
+        }
+        settings.saveCardProfile(old)
+        val saved = settings.cardProfile(newSub)
+        settings.loadCardProfile(saved)
+        settings.subId = newSub
+        if (slot >= 0) settings.simSlot = slot
+        val mode = mapOf("auto" to "跟随系统", "wifi" to "WiFi", "cellular" to "移动数据")[settings.networkMode] ?: settings.networkMode
+        if (saved != null) appendLog("INFO", "已载入此卡（subId $newSub）保存的模块设置：出口 $mode")
+        else appendLog("INFO", "此卡（subId $newSub）首次使用：沿用当前出口（$mode）和代理设置，运营商参数恢复默认")
+        if (sameSlot) settings.recordedCardSwitch(newSub)?.let { WfcSync.restoreSwitch(newSub, it) }
+        true
     }
 
     fun isConnected(ctx: Context): Boolean = status.value.registered

@@ -94,6 +94,10 @@ class Settings(context: Context) {
     var preferIpv6: Boolean
         get() = p.getBoolean("preferIpv6", false)
         set(v) = p.edit().putBoolean("preferIpv6", v).apply()
+    /** Inner address family asked from the ePDG: "" auto (carrier default + fallback), "both", "ipv6", "ipv4". */
+    var innerAddr: String
+        get() = p.getString("innerAddr", "")!!
+        set(v) = p.edit().putString("innerAddr", v).apply()
 
     // Carrier overrides (empty = use the built-in profile).
     var epdg: String
@@ -153,6 +157,66 @@ class Settings(context: Context) {
         if (pcscf.isNotBlank()) o.put("pcscf", JSONArray(pcscf.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
         when (secAgree) { "on" -> o.put("secAgree", true); "off" -> o.put("secAgree", false) }
         when (sipTransport) { "tcp" -> o.put("preferTcp", true); "udp" -> o.put("preferTcp", false) }
+        if (innerAddr.isNotEmpty()) o.put("innerAddr", innerAddr)
         return o.toString()
     }
+
+    // ------------------------------------------------------------ per-SIM settings
+    //
+    // Everything below belongs to one subscription: switching an eSIM profile
+    // (or choosing another SIM) saves the old card's values and loads the new
+    // card's, so each card keeps its own exit network, proxy, DNS, carrier
+    // overrides and options. Keyed by subId (Android keeps one per ICCID; no
+    // card numbers are stored here). The system WLAN calling switch of each
+    // card is recorded too ("wfc").
+
+    private val cardStrings = listOf("networkMode", "socks5", "socksUser", "socksPass", "dnsMode", "doh", "staticIp",
+        "epdg", "dialScheme", "countryCode", "smsc", "imsDomain", "pcscf", "secAgree", "sipTransport", "innerAddr")
+    private val cardBools = listOf("preferIpv6", "syncVolte")
+
+    /** Carrier-specific values: a card seen for the first time starts from the defaults, not the previous card's. */
+    private val carrierSpecific = setOf("staticIp", "epdg", "dialScheme", "countryCode", "smsc", "imsDomain",
+        "pcscf", "secAgree", "sipTransport", "innerAddr", "syncVolte")
+
+    private fun profiles(): JSONObject = runCatching { JSONObject(p.getString("cardProfiles", "{}")!!) }.getOrDefault(JSONObject())
+
+    /** The saved settings of [sub], or null if this card has none yet. */
+    fun cardProfile(sub: Int): JSONObject? = profiles().optJSONObject(sub.toString())
+
+    /** Saves the current card settings as [sub]'s, keeping its recorded switch state. */
+    fun saveCardProfile(sub: Int) {
+        if (sub <= 0) return
+        val all = profiles()
+        val o = all.optJSONObject(sub.toString()) ?: JSONObject()
+        for (k in cardStrings) p.getString(k, null)?.let { o.put(k, it) } ?: o.remove(k)
+        for (k in cardBools) if (p.contains(k)) o.put(k, p.getBoolean(k, false)) else o.remove(k)
+        all.put(sub.toString(), o)
+        p.edit().putString("cardProfiles", all.toString()).apply()
+    }
+
+    /** Makes [o] the current card settings; null = a new card (carrier-specific values back to defaults). */
+    fun loadCardProfile(o: JSONObject?) {
+        val e = p.edit()
+        if (o == null) {
+            for (k in carrierSpecific) e.remove(k)
+        } else {
+            for (k in cardStrings) if (o.has(k)) e.putString(k, o.optString(k)) else e.remove(k)
+            for (k in cardBools) if (o.has(k)) e.putBoolean(k, o.optBoolean(k)) else e.remove(k)
+        }
+        e.apply()
+    }
+
+    /** Records [sub]'s system WLAN calling switch as last seen while the card was active. */
+    fun recordCardSwitch(sub: Int, on: Boolean) {
+        if (sub <= 0) return
+        val all = profiles()
+        val o = all.optJSONObject(sub.toString()) ?: JSONObject()
+        if (o.has("wfc") && o.optBoolean("wfc") == on) return
+        o.put("wfc", on)
+        all.put(sub.toString(), o)
+        p.edit().putString("cardProfiles", all.toString()).apply()
+    }
+
+    fun recordedCardSwitch(sub: Int): Boolean? =
+        cardProfile(sub)?.takeIf { it.has("wfc") }?.optBoolean("wfc")
 }

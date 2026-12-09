@@ -264,6 +264,7 @@ textarea { resize: vertical; min-height: 66px; }
 <!-- ============================================================ settings -->
 <section id="page-settings" class="page">
   <h1>设置</h1>
+  <div class="foot" id="s-card" style="margin-top:-4px"></div>
 
   <div class="sect">代理（可选）</div>
   <div class="card pad">
@@ -302,8 +303,10 @@ textarea { resize: vertical; min-height: 66px; }
     <div class="seg" id="s-secAgree"><button data-v="">自动</button><button data-v="on">开启</button><button data-v="off">关闭</button></div>
     <div class="lbl">SIP 传输</div>
     <div class="seg" id="s-sipTransport"><button data-v="">自动</button><button data-v="tcp">TCP</button><button data-v="udp">UDP</button></div>
+    <div class="lbl">内层地址类型</div>
+    <div class="seg" id="s-innerAddr"><button data-v="">自动</button><button data-v="both">双栈</button><button data-v="ipv6">仅 IPv6</button><button data-v="ipv4">仅 IPv4</button></div>
   </div>
-  <div class="foot">留空的项目按运营商配置。保存后如果 WiFi 通话正在运行，会自动重连。</div>
+  <div class="foot">留空的项目按运营商配置。内层地址类型：向 ePDG 申请哪种地址；「自动」先按运营商配置申请，ePDG 回 INTERNAL_ADDRESS_FAILURE 时依次改试其他类型。保存后如果 WiFi 通话正在运行，会自动重连。</div>
 
   <div class="sect">运行</div>
   <div class="card">
@@ -505,7 +508,8 @@ function render() {
     cellular: '强制经移动数据直连建立隧道（即使已连 WiFi）；开着 NetProxy 等透明代理时自动绕过代理。',
   }[st.networkMode] || '';
   $('debug').checked = st.debugLog;
-  if (!settingsDirty && !settingsShown) loadSettings(st);
+  // Another card now: its own settings replace the page (unless being edited).
+  if (!settingsDirty && (!settingsShown || st.subId !== settingsSub)) loadSettings(st);
   if (S.note && S.note !== lastNote) toast(S.note);
   lastNote = S.note;
 
@@ -616,8 +620,12 @@ $('debug').onchange = ev => send('debug', ev.target.checked ? '1' : '0');
 
 // ------------------------------------------------------------ settings
 const FIELDS = ['socks5', 'socksUser', 'socksPass', 'dohServers', 'staticEpdgIp', 'epdg', 'imsDomain', 'pcscf', 'countryCode', 'smsc'];
-const SEGS = ['dnsMode', 'dialScheme', 'secAgree', 'sipTransport'];
+const SEGS = ['dnsMode', 'dialScheme', 'secAgree', 'sipTransport', 'innerAddr'];
+let settingsSub = null;
 function loadSettings(st) {
+  settingsSub = st.subId;
+  const sim = S && S.sims.find(x => x.subId === st.subId);
+  $('s-card').textContent = sim ? `以下设置只对当前这张卡（${sim.name || sim.displayName}）生效；每张卡分别保存，切换 SIM 时自动换成那张卡的设置。` : '';
   FIELDS.forEach(k => { $('s-' + k).value = st[k] || ''; });
   SEGS.forEach(k => segSet('s-' + k, st[k] || (k === 'dnsMode' ? 'system' : '')));
   $('s-preferIpv6').checked = !!st.preferIpv6;
