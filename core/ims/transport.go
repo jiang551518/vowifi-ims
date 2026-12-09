@@ -415,8 +415,52 @@ func (t *Transport) Reply(req *Message, resp *Message) error {
 	if ua, ok := o.raddr.(*net.UDPAddr); ok {
 		port = ua.Port
 	}
+	t.log.Debug("sip: reply", "code", resp.StatusCode, "proto", "UDP", "to_port", port)
+	if sipTrace {
+		fmt.Fprintf(os.Stderr, "\n>>>>>> UDP reply to port %d (request from %v)\n%s\n", port, o.raddr, raw)
+	}
 	_, err := o.udp.WriteTo(raw, &net.UDPAddr{IP: t.PCSCF, Port: port})
+	// TS 33.203 has the response go back over the SA it came on (to the
+	// P-CSCF's protected client port, as above). Some P-CSCFs (3UK) put their
+	// protected server port in Via without rport and keep retransmitting the
+	// request until the response arrives there: send a copy to that port too,
+	// from our protected client port (the other SA). A duplicate response is
+	// absorbed by the proxy's transaction.
+	if vp, rport := viaSentByPort(req.Get("Via")); t.Protected && !rport && vp > 0 && vp != port && vp == t.RemoteS {
+		t.log.Debug("sip: reply copy to Via port", "port", vp)
+		if sipTrace {
+			fmt.Fprintf(os.Stderr, "\n>>>>>> UDP reply copy to Via port %d\n", vp)
+		}
+		if e := t.sendUDP(raw, t.PortC, vp); err != nil && e == nil {
+			err = nil
+		}
+	}
 	return err
+}
+
+// viaSentByPort returns the sent-by port of a Via header value (0 if absent)
+// and whether it carries an rport parameter.
+func viaSentByPort(via string) (int, bool) {
+	if i := strings.IndexByte(via, ','); i >= 0 {
+		via = via[:i] // first Via only
+	}
+	parts := strings.Split(via, ";")
+	rport := false
+	for _, p := range parts[1:] {
+		if k := strings.TrimSpace(p); k == "rport" || strings.HasPrefix(k, "rport=") {
+			rport = true
+		}
+	}
+	f := strings.Fields(parts[0])
+	if len(f) < 2 {
+		return 0, rport
+	}
+	hp := f[1]
+	if j := strings.LastIndexByte(hp, ':'); j >= 0 && !strings.HasSuffix(hp, "]") {
+		n, _ := strconv.Atoi(hp[j+1:])
+		return n, rport
+	}
+	return 0, rport
 }
 
 // NewResponse builds a response mirroring the dialog headers of req.

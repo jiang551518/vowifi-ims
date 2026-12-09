@@ -223,6 +223,12 @@ func (st *Stack) protectOutbound(b []byte) []byte {
 		setProtoAndLength(out, hl, 50)
 		return out
 	}
+	for _, r := range rules {
+		if r.Remote.Equal(dst) {
+			st.log.Debug("netio: no sec-agree SA for this port pair, sending unprotected", "sport", sport, "dport", dport)
+			break
+		}
+	}
 	return b
 }
 

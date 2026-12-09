@@ -343,6 +343,7 @@ object Core {
         override fun setMute(mute: Boolean) = CallAudio.setMuted(mute)
 
         override fun sendSms(subId: Int, smsc: String?, tpdu: ByteArray): Int {
+            appendLog("INFO", "系统短信：短信中心 ${smsc?.takeIf { it.isNotEmpty() } ?: "（未指定，用卡里或设置里的默认值）"}")
             val cause = engine.sendSMSPDU(smsc ?: "", tpdu).toInt()
             appendLog(if (cause == 0) "INFO" else "WARN",
                 if (cause == 0) "系统短信已发送（短信中心已接收）" else "系统短信被短信中心拒收（RP cause $cause）")
