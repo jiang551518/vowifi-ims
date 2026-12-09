@@ -174,9 +174,13 @@ class Settings(context: Context) {
         "epdg", "dialScheme", "countryCode", "smsc", "imsDomain", "pcscf", "secAgree", "sipTransport", "innerAddr")
     private val cardBools = listOf("preferIpv6", "syncVolte")
 
-    /** Carrier-specific values: a card seen for the first time starts from the defaults, not the previous card's. */
+    /**
+     * Carrier-specific values: a card seen for the first time (or a saved card
+     * without the value) starts from the defaults, not the previous card's.
+     * Everything else (exit network, proxy, DNS, HD calling sync) carries over.
+     */
     private val carrierSpecific = setOf("staticIp", "epdg", "dialScheme", "countryCode", "smsc", "imsDomain",
-        "pcscf", "secAgree", "sipTransport", "innerAddr", "syncVolte")
+        "pcscf", "secAgree", "sipTransport", "innerAddr")
 
     private fun profiles(): JSONObject = runCatching { JSONObject(p.getString("cardProfiles", "{}")!!) }.getOrDefault(JSONObject())
 
@@ -200,8 +204,10 @@ class Settings(context: Context) {
         if (o == null) {
             for (k in carrierSpecific) e.remove(k)
         } else {
-            for (k in cardStrings) if (o.has(k)) e.putString(k, o.optString(k)) else e.remove(k)
-            for (k in cardBools) if (o.has(k)) e.putBoolean(k, o.optBoolean(k)) else e.remove(k)
+            // A value the saved card lacks: carrier-specific ones go back to the
+            // default, the others keep the current value (as for a new card).
+            for (k in cardStrings) if (o.has(k)) e.putString(k, o.optString(k)) else if (k in carrierSpecific) e.remove(k)
+            for (k in cardBools) if (o.has(k)) e.putBoolean(k, o.optBoolean(k)) else if (k in carrierSpecific) e.remove(k)
         }
         e.apply()
     }
