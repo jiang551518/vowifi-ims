@@ -20,6 +20,19 @@ sleep 20
 for u in $(pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9]*\):.*/\1/p'); do
   [ "$u" = 0 ] || { pm uninstall -k --user "$u" app.vowifi >/dev/null 2>&1 && mlog INFO "已从用户 $u（分身等）移除 App"; }
 done
+# Notification permission (Android 13+): reset to "not granted" after a data
+# wipe or a fresh install, and then the WiFi calling status, failed-call and
+# SMS notifications are silently dropped. Grant it unless the user turned it
+# off themselves (USER_SET / USER_FIXED).
+perm=$(dumpsys package app.vowifi 2>/dev/null | grep -m1 "android.permission.POST_NOTIFICATIONS: granted=")
+case "$perm" in
+  *granted=false*)
+    case "$perm" in
+      *USER_SET*|*USER_FIXED*) mlog INFO "通知权限已被手动关闭，保持不变" ;;
+      *) pm grant app.vowifi android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 \
+           && mlog INFO "已授予通知权限（状态栏通知）" || mlog WARN "授予通知权限失败" ;;
+    esac ;;
+esac
 am broadcast -n app.vowifi/.control.ControlReceiver -a app.vowifi.CONTROL --es cmd refresh >/dev/null 2>&1
 if pidof app.vowifi >/dev/null; then mlog INFO "App 已在运行（进程 $(pidof app.vowifi)）"
 else mlog ERROR "App 未运行：请检查 root 授权，或查看 /data/data/app.vowifi/files/logs/app.log"; fi
