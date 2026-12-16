@@ -332,23 +332,37 @@ public final class RootHelper {
         return c.getMethod("asInterface", android.os.IBinder.class).invoke(null, binder);
     }
 
+    /**
+     * A cached service proxy is only good while its process lives: the phone
+     * process can restart (seen on the first boot after a data wipe), and every
+     * call on the old proxy then throws DeadObjectException. Re-fetch it then.
+     */
+    private static boolean alive(Object proxy) {
+        if (proxy == null) return false;
+        if (!(proxy instanceof android.os.IInterface)) return true;
+        android.os.IBinder b = ((android.os.IInterface) proxy).asBinder();
+        boolean ok = b != null && b.isBinderAlive();
+        if (!ok) android.util.Log.w("VoWiFi", "RootHelper: service died, reconnecting");
+        return ok;
+    }
+
     private static Object phone() throws Exception {
-        if (phone == null) phone = service("phone", "com.android.internal.telephony.ITelephony$Stub");
+        if (!alive(phone)) phone = service("phone", "com.android.internal.telephony.ITelephony$Stub");
         return phone;
     }
 
     private static Object subInfo() throws Exception {
-        if (subInfo == null) subInfo = service("iphonesubinfo", "com.android.internal.telephony.IPhoneSubInfo$Stub");
+        if (!alive(subInfo)) subInfo = service("iphonesubinfo", "com.android.internal.telephony.IPhoneSubInfo$Stub");
         return subInfo;
     }
 
     private static Object isub() throws Exception {
-        if (isub == null) isub = service("isub", "com.android.internal.telephony.ISub$Stub");
+        if (!alive(isub)) isub = service("isub", "com.android.internal.telephony.ISub$Stub");
         return isub;
     }
 
     private static Object isms() throws Exception {
-        if (isms == null) isms = service("isms", "com.android.internal.telephony.ISms$Stub");
+        if (!alive(isms)) isms = service("isms", "com.android.internal.telephony.ISms$Stub");
         return isms;
     }
 
